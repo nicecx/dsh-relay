@@ -260,6 +260,34 @@ t('/relay sessions：列表含会话', async () => {
   assert.ok(res.text.includes('session-cb200000'), res.text)
 })
 
+t('/relay turn-end：开启全部、查看、关闭', async () => {
+  let res = await commandHandler({ rawInput: 'turn-end all' })
+  assert.equal(res.kind, 'success')
+  assert.ok(res.text.includes('全部会话'), res.text)
+  res = await commandHandler({ rawInput: 'status' })
+  assert.ok(res.text.includes('轮次推送：开启（全部会话）'), res.text)
+  res = await commandHandler({ rawInput: 'turn-end off' })
+  assert.equal(res.kind, 'success')
+  res = await commandHandler({ rawInput: 'turn-end status' })
+  assert.ok(res.text.includes('关闭'), res.text)
+  res = await commandHandler({ rawInput: 'turn-end on' })
+  assert.equal(res.kind, 'success')
+  res = await commandHandler({ rawInput: 'status' })
+  assert.ok(res.text.includes('轮次推送：开启（仅绑定会话）'), res.text)
+})
+
+t('/relay bind / unbind：用会话前缀绑定并解除', async () => {
+  let res = await commandHandler({ rawInput: 'bind cb20' })
+  assert.equal(res.kind, 'success')
+  assert.ok(res.text.includes('session-cb200000'), res.text)
+  res = await commandHandler({ rawInput: 'status' })
+  assert.ok(res.text.includes('imessage → session-cb200000'), res.text)
+  res = await commandHandler({ rawInput: 'unbind' })
+  assert.equal(res.kind, 'success')
+  res = await commandHandler({ rawInput: 'status' })
+  assert.ok(!res.text.includes('绑定会话：'), res.text)
+})
+
 
 // ---------- 电脑端处理 → 通道完成通知 ----------
 

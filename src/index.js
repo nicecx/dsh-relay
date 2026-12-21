@@ -56,6 +56,9 @@ const DEFAULTS = {
   inboxEnabled: true,
   inboxPollSecs: 5,
   inboxMaxBytes: 1024 * 1024,
+  /** 轮次结束推送：默认关闭；turnEndPushAll=true 时所有会话都推，否则仅绑定会话 */
+  turnEndPush: false,
+  turnEndPushAll: false,
   /** 通道内 /sessions 回复策略：pointer=只给数量+指引（默认，防暴露）；full=完整列表；silent=不回复 */
   sessionsInChannel: 'pointer',
   /** 安全开关：允许文本注入 / 外发脱敏 */
@@ -78,6 +81,15 @@ export function apply(ctx, config = {}) {
   }
   for (const [sid, on] of Object.entries(cfg.sessionOverrides ?? {})) {
     store.setSessionEnabled(sid, on)
+  }
+  // 轮次结束推送：首次启动取配置默认值，之后由 /relay turn-end 持久修改
+  if (typeof store.state.turnEndPush !== 'boolean') {
+    store.state.turnEndPush = cfg.turnEndPush === true
+    store.saveSoon()
+  }
+  if (typeof store.state.turnEndPushAll !== 'boolean') {
+    store.state.turnEndPushAll = cfg.turnEndPushAll === true
+    store.saveSoon()
   }
 
   const security = { ...(DEFAULTS.security), ...(cfg.security ?? {}) }
@@ -126,7 +138,14 @@ export function apply(ctx, config = {}) {
   const sessionLabel = (session) => `${sessionTitle(session)}（${session.id}）`
 
   const lastAssistantText = (session) => {
-    for (const ev of [...session.events].reverse()) {
+    let events = []
+    try {
+      events = typeof session.snapshotEvents === 'function'
+        ? session.snapshotEvents()
+        : (session.events ?? [])
+    } catch { return '' }
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i]
       if (ev.type !== 'assistant/message') continue
       const text = ev.data.message.content
         .filter((b) => b.type === 'text')
@@ -375,6 +394,11 @@ export function apply(ctx, config = {}) {
     for (const ch of channels) {
       lines.push(`${channelActive(ch) ? '🟢' : '⚪'} ${ch.status()}`)
     }
+    lines.push(`轮次推送：${store.state.turnEndPush
+      ? (store.state.turnEndPushAll ? '开启（全部会话）' : '开启（仅绑定会话）')
+      : '关闭'}`)
+    const bound = Object.entries(store.state.boundSessions ?? {}).filter(([, sid]) => sid)
+    if (bound.length > 0) lines.push(`绑定会话：${bound.map(([ch, sid]) => `${ch} → ${sid}`).join(' ')}`)
     lines.push(`最近活跃：${lastActiveSessionId || '（无）'}`)
     lines.push(`待办诉求：${pendingListText()}`)
     return lines.join('\n')
@@ -625,6 +649,8 @@ export function apply(ctx, config = {}) {
     pushAll,
     sessionLabel,
     lastAssistantText,
+    turnEndPushEnabled: () => store.state.turnEndPush === true,
+    turnEndPushAll: () => store.state.turnEndPushAll === true,
     trackActive: (session) => { lastActiveSessionId = String(session.id) },
     redact: (s) => (security.redactSecrets ? redactSecrets(s) : s),
     snippetMaxChars: 120,
@@ -955,14 +981,62 @@ export function apply(ctx, config = {}) {
     try {
       const dispose = commands.register({
         name: 'relay',
-        description: 'dsh-relay 远程诉求中转：罗列待回复诉求与状态（/relay、/relay status、/relay sessions）',
+        description: 'dsh-relay 远程诉求中转：状态、会话、轮次推送开关与绑定（/relay、/relay turn-end、/relay bind）',
         handler: async ({ rawInput }) => {
           const arg = String(rawInput ?? '').trim()
           if (arg === '' || arg === 'list' || arg === '列表') return { kind: 'success', text: `待回复诉求：${pendingListText()}` }
           if (arg === 'status' || arg === '状态') return { kind: 'success', text: statusText() }
           if (arg === 'sessions') return { kind: 'success', text: await sessionsText() }
           if (arg === 'help') return { kind: 'success', text: HELP }
-          return { kind: 'error', text: '用法：/relay | /relay status | /relay sessions' }
+          const [headRaw, ...rest] = arg.split(/\s+/)
+          const head = headRaw.toLowerCase()
+          if (head === 'turn-end' || head === 'turnend' || head === '轮次推送') {
+            const mode = (rest[0] ?? 'status').toLowerCase()
+            if (mode === 'on' || mode === '开启') {
+              store.state.turnEndPush = true
+              store.state.turnEndPushAll = false
+              store.saveSoon()
+              return { kind: 'success', text: '✅ 轮次结束推送已开启：仅绑定会话。用 /relay turn-end all 改为全部会话。' }
+            }
+            if (mode === 'all' || mode === '全部') {
+              store.state.turnEndPush = true
+              store.state.turnEndPushAll = true
+              store.saveSoon()
+              return { kind: 'success', text: '✅ 轮次结束推送已开启：全部会话，无需绑定。' }
+            }
+            if (mode === 'off' || mode === '关闭') {
+              store.state.turnEndPush = false
+              store.saveSoon()
+              return { kind: 'success', text: '⏸ 轮次结束推送已关闭。' }
+            }
+            if (mode === 'status' || mode === '状态') {
+              return { kind: 'success', text: `轮次推送：${store.state.turnEndPush
+                ? (store.state.turnEndPushAll ? '开启（全部会话）' : '开启（仅绑定会话）')
+                : '关闭'}` }
+            }
+            return { kind: 'error', text: '用法：/relay turn-end on|off|all|status' }
+          }
+          if (head === 'bind' || head === '绑定') {
+            let channel = 'imessage'
+            let refParts = rest
+            if (['imessage', 'email', 'wechat'].includes((rest[0] ?? '').toLowerCase())) {
+              channel = rest[0].toLowerCase()
+              refParts = rest.slice(1)
+            }
+            if (refParts.length === 0) return { kind: 'error', text: '用法：/relay bind [imessage|email|wechat] <会话id或前缀>' }
+            const sid = resolveSessionRef(refParts.join(' '))
+            if (sid === undefined) return { kind: 'error', text: '找不到匹配的会话。先用 /relay sessions 查看，或使用完整会话 id。' }
+            store.setBoundSession(channel, sid)
+            store.setChannelContext(channel, sid)
+            return { kind: 'success', text: `✅ 已把 ${channel} 绑定到 ${sid}。` }
+          }
+          if (head === 'unbind' || head === '解绑') {
+            const channel = rest[0]?.toLowerCase()
+            const targets = channel !== undefined ? [channel] : ['imessage', 'email', 'wechat']
+            for (const ch of targets) store.setBoundSession(ch, '')
+            return { kind: 'success', text: `✅ 已解绑：${targets.join(' / ')}` }
+          }
+          return { kind: 'error', text: '用法：/relay | /relay status | /relay sessions | /relay turn-end on|off|all|status | /relay bind [channel] <会话> | /relay unbind [channel]' }
         },
       })
       disposers.push(dispose)
