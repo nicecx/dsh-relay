@@ -11,6 +11,7 @@ import { splitReply } from './chunk.js'
 import { chatControl } from './merge.js'
 import { redactSecrets, parseEmailAuth, emailAuthVerdict } from './secure.js'
 import { extractFromAttributedBody, buildMarkReadSql, buildFindChatSql } from './channels/imessage.js'
+import { channelRowEnabled } from './index.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -422,6 +423,13 @@ t('router: 模糊语意-列出对话（会话/对话通用）', () => {
 })
 
 import { chatInScope, createImessageChannel } from './channels/imessage.js'
+
+t('通道 enabled 缺省视为禁用（微信默认禁用，不再被拉起轮询）', () => {
+  assert.equal(channelRowEnabled({ channels: {} }, 'wechat'), false)
+  assert.equal(channelRowEnabled({ channels: { wechat: {} } }, 'wechat'), false)
+  assert.equal(channelRowEnabled({ channels: { wechat: { enabled: false } } }, 'wechat'), false)
+  assert.equal(channelRowEnabled({ channels: { wechat: { enabled: true } } }, 'wechat'), true)
+})
 
 t('imessage: 通用会话范围 chatScope（空=全部，子串匹配）', () => {
   assert.equal(chatInScope('any;-;you@msn.com', ''), true)          // 空 scope = 全部

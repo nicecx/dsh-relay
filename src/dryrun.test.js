@@ -702,6 +702,28 @@ t('回执兜底: dispatch 返回空时 pushInbound 也发送确认（不静默�
   assert.ok(typeof acked === 'string' && acked.includes('已批准'), acked)
 })
 
+// ---------- 通道 enabled 缺省：不启动未配置的微信轮询 ----------
+
+const defaultCtx = fakeCtx({})
+defaultCtx.sessions = { list: () => [] }
+const defaultStarted = []
+defaultCtx.jobs = {
+  attachController: () => () => {},
+  // 只记录、不执行 run：即使回归成"缺省启用"，也不会真的发起微信登录网络请求
+  start: (spec) => { defaultStarted.push(spec.label); return `job-${defaultStarted.length}` },
+}
+applyReal(defaultCtx, {
+  enabled: true,
+  statePath: join(tmp, 'state7.json'),
+  inboxEnabled: false,
+  channels: { imessage: { enabled: false } },
+})
+
+t('通道 enabled 缺省视为禁用：不启动微信轮询 job', () => {
+  assert.ok(!defaultStarted.some((l) => l.includes('微信')), `不应启动微信: ${defaultStarted.join(',')}`)
+  assert.equal(defaultStarted.length, 0, `不应启动任何通道: ${defaultStarted.join(',')}`)
+})
+
 // 保活计时器：requests 的超时定时器 unref，需一个引用计时器保持事件循环，超时用例才能结算
 const alive = setInterval(() => {}, 1000)
 for (const { name, fn } of tests) {

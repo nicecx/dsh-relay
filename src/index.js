@@ -65,6 +65,11 @@ const DEFAULTS = {
   security: { allowInjection: false, redactSecrets: true },  // 裸文本注入默认关闭（共享通道共存安全）
 }
 
+/** 通道行是否显式启用：缺省/未写一律按禁用，避免把未配置的通道默认拉起。 */
+export function channelRowEnabled(cfg, id) {
+  return cfg?.channels?.[id]?.enabled === true
+}
+
 export function apply(ctx, config = {}) {
   const cfg = { ...DEFAULTS, ...config }
   const statePath = cfg.statePath || join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'dsh-relay', 'state.json')
@@ -241,9 +246,11 @@ export function apply(ctx, config = {}) {
     createWechatChannel(cfg.channels?.wechat ?? {}, channelDeps.wechat),
   )
 
-  // 启动条件：行配置 enabled && 状态开关 && 配置完备
+  // 启动条件：行配置 enabled && 状态开关 && 配置完备。
+  // 必须显式 enabled: true；缺省（例如 profile 覆盖 config 时没写 wechat）按禁用处理，
+  // 否则微信的 configured() 恒为 true，会被意外拉起扫码登录轮询。
   const channelActive = (ch) => {
-    const rowEnabled = cfg.channels?.[ch.id]?.enabled !== false
+    const rowEnabled = channelRowEnabled(cfg, ch.id)
     return rowEnabled && store.channelEnabled(ch.id, true) && ch.configured()
   }
 
