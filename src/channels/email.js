@@ -181,7 +181,9 @@ export function createEmailChannel(cfg, deps) {
       const from = Math.max(1, last + 1)
       if (status.uidNext <= from) return
       let maxUid = last
-      for await (const msg of client.fetch(`${from}:*`, { uid: true, source: true })) {
+      // UID 范围必须通过第三个 options 参数标记，写成 query.uid 会被当作序号范围
+      // （UID 通常远大于 mailbox 的消息数，结果永远 fetch 不到新邮件）。
+      for await (const msg of client.fetch(`${from}:*`, { source: true }, { uid: true })) {
         if (signal.aborted) return
         try {
           const uid = Number(msg.uid)
