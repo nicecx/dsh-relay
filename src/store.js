@@ -100,6 +100,11 @@ export class RelayStore {
     return this.state.relayEnabled ?? this.state.relayEnabledDefault
   }
 
+  /** 所有会话开启（状态面板和策略判断共用，避免读到 undefined 显示成按白名单） */
+  get allSessions() {
+    return Boolean(this.state.allSessions)
+  }
+
   setRelayEnabled(value) {
     this.state.relayEnabled = Boolean(value)
     this.saveSoon()

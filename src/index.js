@@ -40,6 +40,9 @@ export const testHooks = new WeakMap()
 export const inject = ['agents', 'jobs', 'sessions', 'tools']
 apply.inject = ['agents', 'jobs', 'sessions', 'tools']
 
+/** 兜底回执：可信发送者的消息没有匹配到命令时，明确说明是 dsh-relay 的回执 */
+export const FALLBACK_ACK = '✅ 消息已收到（dsh-relay）。未识别到命令，发「帮助」查看用法。'
+
 const LAST_TEXT_SNIPPET_CHARS = 600
 const LONG_INPUT_ACK_CHARS = 180
 
@@ -212,7 +215,7 @@ export function apply(ctx, config = {}) {
       // 回执兜底（2026-08-20）：可信发送者的消息绝不静默——dispatch 返回空时
       // 也给一条轻量确认，让用户知道已收到（纯聊天文本/无操作命令均覆盖）。
       if (reply === undefined || reply === '') {
-        reply = '✅ 已收到'
+        reply = FALLBACK_ACK
       }
       channel.send(reply).catch((err) => log.warn('%s: 回执发送失败:', channelId, err))
     })

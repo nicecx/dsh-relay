@@ -13,7 +13,7 @@ import { redactSecrets, parseEmailAuth, emailAuthVerdict } from './secure.js'
 import { extractFromAttributedBody, buildMarkReadSql, buildFindChatSql, SELF_MARKER, hasSelfMarker, normalizeInboundText } from './channels/imessage.js'
 import { normalizeRouteText } from './router.js'
 import { isOrdinaryFork, forkMatchesSource } from './forkbind.js'
-import { channelRowEnabled } from './index.js'
+import { channelRowEnabled, FALLBACK_ACK } from './index.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -337,6 +337,12 @@ t('router: 模糊语意-会话列表/通道不误判', () => {
   assert.deepEqual(routeText('帮我开启'), { kind: 'enable' })
 })
 
+t('兜底回执: 文案明确、提示帮助、不含旧标记', () => {
+  assert.match(FALLBACK_ACK, /消息已收到/)
+  assert.match(FALLBACK_ACK, /帮助/)
+  assert.ok(!FALLBACK_ACK.includes('D5HR42'))
+})
+
 // ---- 新增：水位/邮件处理/语义解析/提取增强 ----
 import { processEmailMessage } from './channels/email.js'
 import { parseClassification, looksRequestRelated } from './semantic.js'
@@ -362,6 +368,15 @@ t('store: 被排除的消息也 mark（水位推进，防漏读）', () => {
   assert.deepEqual(s.seenRowids('imessage'), [100, 101, 102])
   // 二次读到同一条 → checkAndMark 返回 true（去重）
   assert.equal(s.checkAndMark('imessage', 'chatdb:101'), true)
+  rmSync(dir, { recursive: true, force: true })
+})
+
+t('store: allSessions getter 与状态开关一致', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-'))
+  const s = new RelayStore(join(dir, 'state.json'))
+  assert.equal(s.allSessions, true)
+  s.setAllSessions(false)
+  assert.equal(s.allSessions, false)
   rmSync(dir, { recursive: true, force: true })
 })
 
