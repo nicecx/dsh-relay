@@ -30,6 +30,7 @@ import { createImessageChannel } from './channels/imessage.js'
 import { createEmailChannel } from './channels/email.js'
 import { createWechatChannel } from './channels/wechat.js'
 import { attachTurnEndRelay } from './turnpush.js'
+import { attachForkBinding } from './forkbind.js'
 import { createInboxService, scanSessionRegistry, INBOX_GUARDRAIL, AUDIT_FILE } from './inbox.js'
 
 export const name = 'dsh-relay'
@@ -662,6 +663,10 @@ export function apply(ctx, config = {}) {
     redact: (s) => (security.redactSecrets ? redactSecrets(s) : s),
     snippetMaxChars: 120,
   }))
+
+  // ---- 分叉会话自动跟绑（普通 fork 无 parentSession，用继承前缀匹配 live 绑定源） ----
+
+  disposers.push(attachForkBinding(ctx, { store, log }))
 
   // ---- 通道启动（每个通道一个 jobs 任务，便于在 UI 中查看） ----
 

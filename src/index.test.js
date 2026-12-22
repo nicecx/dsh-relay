@@ -12,6 +12,7 @@ import { chatControl } from './merge.js'
 import { redactSecrets, parseEmailAuth, emailAuthVerdict } from './secure.js'
 import { extractFromAttributedBody, buildMarkReadSql, buildFindChatSql, SELF_MARKER, hasSelfMarker, normalizeInboundText } from './channels/imessage.js'
 import { normalizeRouteText } from './router.js'
+import { isOrdinaryFork, forkMatchesSource } from './forkbind.js'
 import { channelRowEnabled } from './index.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -449,6 +450,42 @@ t('router: 容忍零宽字符和句末标点（手机回复 #2 批准。）', ()
   assert.equal(routeText('#2 1,3').kind, 'answer')
   assert.equal(normalizeRouteText(' #2 批准\u200b '), '#2 批准')
   assert.equal(routeText('随便说点什么!!').text, '随便说点什么!!', '聊天文本保留 !! 合并标记')
+})
+
+t('forkbind: 只有普通 fork 才自动跟绑；subagent/side/rewind 排除', () => {
+  const mk = (header) => ({
+    id: 'session-fork',
+    header: { id: 'session-fork', isSeeded: true, createdAt: 2000, ...header },
+    inheritedEventCount: 2,
+    snapshotEvents: () => [],
+  })
+  assert.equal(isOrdinaryFork(mk({})), true)
+  assert.equal(isOrdinaryFork(mk({ isSeeded: false })), false, '普通新会话不跟绑')
+  assert.equal(isOrdinaryFork(mk({ origin: 'subagent' })), false, 'subagent 不抢绑定')
+  assert.equal(isOrdinaryFork(mk({ origin: 'side' })), false, 'side 不抢绑定')
+  assert.equal(isOrdinaryFork(mk({ origin: 'rewind' })), false, 'rewind 不抢绑定')
+  assert.equal(isOrdinaryFork(mk({ delegationDepth: 1 })), false, '子代理不抢绑定')
+})
+
+t('forkbind: 用继承前缀的边界事件匹配源会话', () => {
+  const events = [
+    { seq: 0, time: 100, type: 'user/message', data: { text: 'hi' } },
+    { seq: 1, time: 200, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    { seq: 2, time: 300, type: 'turn/start', data: { turn: 2 } },
+  ]
+  const mk = (id, inheritedEventCount, evs = events, header = {}) => ({
+    id,
+    header: { id, isSeeded: true, createdAt: 2000, ...header },
+    inheritedEventCount,
+    snapshotEvents: () => evs,
+  })
+  const child = mk('session-child', 2)
+  assert.equal(forkMatchesSource(child, mk('session-source', 0, events, { isSeeded: false })), true)
+  assert.equal(forkMatchesSource(mk('session-child', 2, events.slice(0, 1)), mk('session-source', 0, events)), false, '源前缀不够')
+  const changed = events.map((e, i) => i === 1 ? { ...e, time: 201 } : e)
+  assert.equal(forkMatchesSource(mk('session-child', 2, changed), mk('session-source', 0, events)), false, '边界事件不同')
+  assert.equal(forkMatchesSource(mk('session-child', 0), mk('session-source', 0, events)), false, '空前缀无法确认来源')
+  assert.equal(forkMatchesSource(child, undefined), false, '源不 live 不猜')
 })
 
 t('imessage: 通用会话范围 chatScope（空=全部，子串匹配）', () => {

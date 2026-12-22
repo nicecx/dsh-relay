@@ -13,6 +13,7 @@ import { attachQuestionRelay } from './questions.js'
 import { RelayStore } from './store.js'
 import { RequestRegistry } from './requests.js'
 import { apply } from './index.js'
+import { attachForkBinding } from './forkbind.js'
 
 let passed = 0
 const tests = []
@@ -748,6 +749,90 @@ applyReal(defaultCtx, {
 t('通道 enabled 缺省视为禁用：不启动微信轮询 job', () => {
   assert.ok(!defaultStarted.some((l) => l.includes('微信')), `不应启动微信: ${defaultStarted.join(',')}`)
   assert.equal(defaultStarted.length, 0, `不应启动任何通道: ${defaultStarted.join(',')}`)
+})
+
+t('forkbind: apply 已注册 session/created 自动跟绑监听', () => {
+  assert.equal(typeof defaultCtx.__listeners['session/created']?.[0], 'function')
+})
+
+// ---------- 分叉会话自动跟绑 ----------
+
+const forkCtx = fakeCtx()
+const forkStore = new RelayStore(join(tmpdir(), `dsh-relay-forkbind-${process.pid}-${Date.now()}.json`))
+const forkLogs = []
+const forkSessions = new Map()
+forkCtx.sessions = { list: () => [], get: (id) => forkSessions.get(id) }
+const disposeFork = attachForkBinding(forkCtx, {
+  store: forkStore,
+  log: { info: (...args) => forkLogs.push(args.join(' ')) },
+})
+const forkCreated = forkCtx.__listeners['session/created'][0]
+const forkEvents = [
+  { seq: 0, time: 100, type: 'user/message', data: { text: 'hi' } },
+  { seq: 1, time: 200, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+]
+const mkForkSession = (id, opts = {}) => ({
+  id,
+  header: {
+    id,
+    isSeeded: true,
+    createdAt: Date.now() + 1000,
+    ...(opts.header ?? {}),
+  },
+  inheritedEventCount: opts.cut ?? 2,
+  snapshotEvents: () => opts.events ?? forkEvents,
+})
+
+const forkSourceId = 'session-fork-source'
+const forkSource = mkForkSession(forkSourceId, { cut: 0, header: { isSeeded: false, createdAt: 1 } })
+forkSessions.set(forkSourceId, forkSource)
+forkStore.setBoundSession('imessage', forkSourceId)
+forkStore.setBoundSession('email', 'session-email-other')
+forkStore.setChannelContext('imessage', forkSourceId)
+
+t('forkbind: 绑定会话的普通 fork 自动跟绑，其他通道不动', () => {
+  const child = mkForkSession('session-fork-child')
+  forkCreated(child)
+  forkSessions.set(child.id, child)
+  assert.equal(forkStore.boundSession('imessage'), child.id)
+  assert.equal(forkStore.channelContext('imessage'), child.id)
+  assert.equal(forkStore.boundSession('email'), 'session-email-other', '只移动前缀匹配的通道')
+  assert.ok(forkLogs.some((l) => l.includes('自动跟绑')))
+})
+
+t('forkbind: 无关 fork / subagent / 旧 fork 不改绑定；fork 的 fork 继续跟随', () => {
+  const boundId = forkStore.boundSession('imessage')
+  forkCreated(mkForkSession('session-unrelated-fork', {
+    cut: 1,
+    events: [{ seq: 0, time: 900, type: 'user/message', data: {} }],
+  }))
+  assert.equal(forkStore.boundSession('imessage'), boundId, '无关前缀不匹配')
+
+  forkCreated(mkForkSession('session-subagent-fork', {
+    header: { origin: 'subagent', createdAt: Date.now() + 1000 },
+  }))
+  assert.equal(forkStore.boundSession('imessage'), boundId, 'subagent 不抢绑定')
+
+  forkCreated(mkForkSession('session-old-fork', { header: { createdAt: 1 } }))
+  assert.equal(forkStore.boundSession('imessage'), boundId, '启动前创建的 fork 不重绑')
+
+  const child = forkSessions.get(boundId)
+  const grandchild = mkForkSession('session-grandchild', {
+    cut: child.inheritedEventCount,
+    events: child.snapshotEvents(),
+  })
+  forkCreated(grandchild)
+  assert.equal(forkStore.boundSession('imessage'), grandchild.id, 'fork 的 fork 继续跟随')
+  assert.equal(forkStore.channelContext('imessage'), grandchild.id)
+
+  forkCreated(mkForkSession('session-not-live-source'))
+  assert.equal(forkStore.boundSession('imessage'), grandchild.id, '源不 live 时不猜')
+})
+
+t('forkbind: cleanup', () => {
+  forkStore.flush()
+  disposeFork()
+  rmSync(forkStore.path, { force: true })
 })
 
 // 保活计时器：requests 的超时定时器 unref，需一个引用计时器保持事件循环，超时用例才能结算
