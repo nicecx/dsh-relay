@@ -24,6 +24,11 @@ export function processEmailMessage({ uid, parsed, cfg, sentIds }) {
   const address = parsed?.from?.value?.[0]?.address ?? ''
   const text = String(parsed?.text ?? '').trim()
   if (!text) return { action: 'skip', uid }
+  // from/to 指向同一个邮箱时，自己发出的推送也会进 INBOX。用出站标记 header 跳过，
+  // 否则推送文本会被当成本地入站再次处理，形成回执循环。
+  if (String(parsed?.headers?.get?.('x-dsh-relay-outbound') ?? '') === '1') {
+    return { action: 'skip', uid, reason: 'outbound' }
+  }
   const verdict = emailAuthVerdict(parseEmailAuth(parsed?.headers))
   if (verdict === 'fail' || (verdict === 'unknown' && cfg?.strictAuth === true)) {
     return { action: 'reject', reason: verdict, address, uid }
@@ -141,6 +146,7 @@ export function createEmailChannel(cfg, deps) {
       const info = await transport.sendMail({
         from: fromAddr,
         to: toAddr,
+        headers: { 'X-DSH-Relay-Outbound': '1' },
         // Reply-To 指向接收邮箱：用户回复邮件时自动回到轮询的收件箱
         ...(cfg.replyTo ? { replyTo: cfg.replyTo } : {}),
         subject: `[DSH] ${firstLine}`,

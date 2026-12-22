@@ -385,6 +385,18 @@ t('email: 认证失败/严格模式拒绝、In-Reply-To 补编号', () => {
   assert.equal(empty.action, 'skip')
 })
 
+t('email: 自己发出的推送带出站标记，回灌时跳过', () => {
+  const headers = { get: (name) => name === 'x-dsh-relay-outbound' ? '1' : undefined }
+  const out = processEmailMessage({
+    uid: 6,
+    parsed: { from: { value: [{ address: 'a@b.com' }] }, text: '需要你的授权', headers },
+    cfg: {},
+    sentIds: new Map(),
+  })
+  assert.equal(out.action, 'skip')
+  assert.equal(out.reason, 'outbound')
+})
+
 t('imessage: emoji 与长 ASCII 正文提取', () => {
   assert.equal(extractFromAttributedBody(Buffer.from('\u0001👍\u0001', 'utf8')), '👍')
   const longAscii = 'this is a fairly long plain english message body without any digits'
