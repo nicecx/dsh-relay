@@ -224,9 +224,11 @@ const relayConfig = {
 }
 
 let commandHandler
+let commandDefinition
 const commandsCtx = fakeCtx({
   commands: {
     register: (def) => {
+      commandDefinition = def
       commandHandler = def.handler
       return () => {}
     },
@@ -239,6 +241,11 @@ commandsCtx.sessions = {
   ],
 }
 apply(commandsCtx, relayConfig)
+
+t('/relay 声明 input，带参数的调用不会被 DSH 当成普通消息', () => {
+  assert.equal(commandDefinition.name, 'relay')
+  assert.ok(commandDefinition.input?.hint?.includes('turn-end'), '缺少 input.hint 时 /relay turn-end 无法被 DSH 识别为命令')
+})
 
 t('/relay 列表：无待办', async () => {
   const res = await commandHandler({ rawInput: '' })

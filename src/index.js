@@ -681,6 +681,8 @@ export function apply(ctx, config = {}) {
   }
 
   const jobs = ctx.jobs
+  /** 本实例启动的轮询 job；卸载时必须停止，否则每次热重载都会泄漏容量。 */
+  const relayJobIds = new Set()
 
   /** 每个通道的运行句柄（watchdog 恢复时替换） */
   const channelRunners = new Map()
@@ -714,6 +716,7 @@ export function apply(ctx, config = {}) {
         }
       },
     })
+    relayJobIds.add(jobId)
     jobIdRef.value = jobId
     channelDeps[channel.id].jobId = jobIdRef // poll 里 beat(deps.jobId?.value ?? 兜底)
     channelRunners.set(channel.id, { controller, channel, jobId })
@@ -968,6 +971,7 @@ export function apply(ctx, config = {}) {
           }
         },
       })
+      relayJobIds.add(inboxJobId)
       inboxJobIdRef.value = inboxJobId
     } catch (err) {
       log.warn('inbox: 轮询 job 启动失败（忽略）:', err)
@@ -982,6 +986,7 @@ export function apply(ctx, config = {}) {
       const dispose = commands.register({
         name: 'relay',
         description: 'dsh-relay 远程诉求中转：状态、会话、轮次推送开关与绑定（/relay、/relay turn-end、/relay bind）',
+        input: { hint: 'status | sessions | turn-end [on|off|all|status] | bind [imessage|email|wechat] <会话> | unbind [channel]' },
         handler: async ({ rawInput }) => {
           const arg = String(rawInput ?? '').trim()
           if (arg === '' || arg === 'list' || arg === '列表') return { kind: 'success', text: `待回复诉求：${pendingListText()}` }
@@ -1047,6 +1052,9 @@ export function apply(ctx, config = {}) {
 
   // 清理：停通道、关合并器、清理 pending、落盘
   ctx.effect(() => () => {
+    for (const jobId of relayJobIds) {
+      try { jobs.kill(jobId, undefined, 'dsh-relay unloaded') } catch (err) { log.warn('dsh-relay: 停止轮询 job 失败（忽略）:', err) }
+    }
     for (const d of disposers) d()
     merger.dispose()
     requests.dispose()
