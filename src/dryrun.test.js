@@ -157,7 +157,7 @@ t('question: 推送→编号→答选项 → 结构化工具结果', async () =>
     arguments: { questions: [{ id: 'q1', question: '继续？', options: [{ label: '是' }, { label: '否' }] }] },
     signal: undefined,
   }
-  const resultPromise = listener(exec, async () => 'tool-default')
+  const resultPromise = listener(exec, () => new Promise(() => {})) // 网页侧挂起，等通道先答
   assert.equal(pushed.length, 1)
   assert.ok(pushed[0].text.includes('需要你的意见'))
   const n = pushed[0].meta.number
@@ -188,8 +188,8 @@ t('question: 超时 → 转回网页（next 执行真实工具）', async () => 
     agent: { session: { id: 's1' } },
     arguments: { questions: [{ id: 'q1', question: '继续？', options: [{ label: '是' }] }] },
     signal: undefined,
-  }, async () => 'tool-default')
-  assert.equal(result, 'tool-default', '超时应放行真实工具（网页 UI）')
+  }, () => new Promise((resolve) => setTimeout(() => resolve('tool-default'), 500)))
+  assert.equal(result, 'tool-default', '通道超时后应等待网页 UI 的回答')
 })
 
 t('question: 非 ask_user_question 工具 → 直接放行', async () => {
@@ -370,6 +370,32 @@ t('question: 超时后电脑端回答 → 通道收到完成通知', async () =>
   assert.ok(pushed[1].text.includes('已在电脑端回答'), pushed[1].text)
   assert.ok(pushed[1].text.includes('q1:是'), pushed[1].text)
   assert.equal(requests.size, 0)
+})
+
+t('question: 网页先答 → 立即生效，通道收到完成通知', async () => {
+  const ctx = fakeCtx()
+  const store = new RelayStore(storePath)
+  const requests = new RequestRegistry()
+  const pushed = []
+  const relay = {
+    store, requests,
+    hasActiveChannels: () => true,
+    pushAll: (text, meta) => pushed.push({ text, meta }),
+    sessionLabel: () => '会话X',
+    cfg: { questionTimeoutSecs: 10 },
+  }
+  attachQuestionRelay(ctx, relay)
+  const listener = ctx.__listeners['tools/execute'][0]
+  const webResult = { isError: false, value: { answers: [{ id: 'q1', selected: ['是'] }] }, content: [] }
+  const result = await listener({
+    name: 'ask_user_question',
+    agent: { session: { id: 's1' } },
+    arguments: { questions: [{ id: 'q1', question: '继续？', options: [{ label: '是' }] }] },
+    signal: undefined,
+  }, async () => webResult)
+  assert.equal(result, webResult, '网页先答应立即返回网页结果')
+  assert.equal(requests.size, 0, '通道侧应被结算')
+  assert.ok(pushed.some((p) => p.text.includes('已在电脑端回答')), '通道应收到完成通知')
 })
 
 rmSync(tmp, { recursive: true, force: true })
