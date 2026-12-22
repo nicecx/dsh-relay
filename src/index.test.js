@@ -10,7 +10,10 @@ import { RelayStore } from './store.js'
 import { splitReply } from './chunk.js'
 import { chatControl } from './merge.js'
 import { redactSecrets, parseEmailAuth, emailAuthVerdict } from './secure.js'
-import { extractFromAttributedBody, buildMarkReadSql, buildFindChatSql } from './channels/imessage.js'
+import { extractFromAttributedBody, buildMarkReadSql, buildFindChatSql, SELF_MARKER, hasSelfMarker, normalizeInboundText } from './channels/imessage.js'
+import { normalizeRouteText } from './router.js'
+import { isOrdinaryFork, forkMatchesSource } from './forkbind.js'
+import { channelRowEnabled, FALLBACK_ACK } from './index.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -334,6 +337,12 @@ t('router: 模糊语意-会话列表/通道不误判', () => {
   assert.deepEqual(routeText('帮我开启'), { kind: 'enable' })
 })
 
+t('兜底回执: 文案明确、提示帮助、不含旧标记', () => {
+  assert.match(FALLBACK_ACK, /消息已收到/)
+  assert.match(FALLBACK_ACK, /帮助/)
+  assert.ok(!FALLBACK_ACK.includes('D5HR42'))
+})
+
 // ---- 新增：水位/邮件处理/语义解析/提取增强 ----
 import { processEmailMessage } from './channels/email.js'
 import { parseClassification, looksRequestRelated } from './semantic.js'
@@ -362,6 +371,15 @@ t('store: 被排除的消息也 mark（水位推进，防漏读）', () => {
   rmSync(dir, { recursive: true, force: true })
 })
 
+t('store: allSessions getter 与状态开关一致', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-relay-'))
+  const s = new RelayStore(join(dir, 'state.json'))
+  assert.equal(s.allSessions, true)
+  s.setAllSessions(false)
+  assert.equal(s.allSessions, false)
+  rmSync(dir, { recursive: true, force: true })
+})
+
 t('email: 认证失败/严格模式拒绝、In-Reply-To 补编号', () => {
   const sentIds = new Map([['<msg-1@x>', 7]])
   // dkim fail → reject
@@ -380,6 +398,18 @@ t('email: 认证失败/严格模式拒绝、In-Reply-To 补编号', () => {
   // 空正文 → skip
   const empty = processEmailMessage({ uid: 5, parsed: { from: { value: [{ address: 'a@b.com' }] }, text: '  ' }, cfg: {}, sentIds })
   assert.equal(empty.action, 'skip')
+})
+
+t('email: 自己发出的推送带出站标记，回灌时跳过', () => {
+  const headers = { get: (name) => name === 'x-dsh-relay-outbound' ? '1' : undefined }
+  const out = processEmailMessage({
+    uid: 6,
+    parsed: { from: { value: [{ address: 'a@b.com' }] }, text: '需要你的授权', headers },
+    cfg: {},
+    sentIds: new Map(),
+  })
+  assert.equal(out.action, 'skip')
+  assert.equal(out.reason, 'outbound')
 })
 
 t('imessage: emoji 与长 ASCII 正文提取', () => {
@@ -422,6 +452,68 @@ t('router: 模糊语意-列出对话（会话/对话通用）', () => {
 })
 
 import { chatInScope, createImessageChannel } from './channels/imessage.js'
+
+t('通道 enabled 缺省视为禁用（微信默认禁用，不再被拉起轮询）', () => {
+  assert.equal(channelRowEnabled({ channels: {} }, 'wechat'), false)
+  assert.equal(channelRowEnabled({ channels: { wechat: {} } }, 'wechat'), false)
+  assert.equal(channelRowEnabled({ channels: { wechat: { enabled: false } } }, 'wechat'), false)
+  assert.equal(channelRowEnabled({ channels: { wechat: { enabled: true } } }, 'wechat'), true)
+})
+
+t('imessage: 自标记不可见，兼容旧 D5HR42，text/attributedBody 任一命中即排除', () => {
+  assert.ok(SELF_MARKER.length > 0 && !/[\u0020-\u007e]/.test(SELF_MARKER), '新标记不应含可见 ASCII 字符')
+  assert.equal(hasSelfMarker('hello' + SELF_MARKER), true)
+  assert.equal(hasSelfMarker('历史消息D5HR42'), true)
+  assert.equal(hasSelfMarker('普通消息'), false)
+  assert.equal(hasSelfMarker('text列无标记', 'decoded' + SELF_MARKER), true, 'text 与 attributedBody 任一命中即可')
+  assert.equal(normalizeInboundText('#2 批准\u200b\ufffc'), '#2 批准')
+})
+
+t('router: 容忍零宽字符和句末标点（手机回复 #2 批准。）', () => {
+  assert.equal(routeText('#2 批准\u200b').kind, 'approve')
+  assert.equal(routeText('#2 批准。').kind, 'approve')
+  assert.equal(routeText('批准。').kind, 'approve')
+  assert.equal(routeText('#2 批准\ufffc').kind, 'approve')
+  assert.equal(routeText('#2 1,3').kind, 'answer')
+  assert.equal(normalizeRouteText(' #2 批准\u200b '), '#2 批准')
+  assert.equal(routeText('随便说点什么!!').text, '随便说点什么!!', '聊天文本保留 !! 合并标记')
+})
+
+t('forkbind: 只有普通 fork 才自动跟绑；subagent/side/rewind 排除', () => {
+  const mk = (header) => ({
+    id: 'session-fork',
+    header: { id: 'session-fork', isSeeded: true, createdAt: 2000, ...header },
+    inheritedEventCount: 2,
+    snapshotEvents: () => [],
+  })
+  assert.equal(isOrdinaryFork(mk({})), true)
+  assert.equal(isOrdinaryFork(mk({ isSeeded: false })), false, '普通新会话不跟绑')
+  assert.equal(isOrdinaryFork(mk({ origin: 'subagent' })), false, 'subagent 不抢绑定')
+  assert.equal(isOrdinaryFork(mk({ origin: 'side' })), false, 'side 不抢绑定')
+  assert.equal(isOrdinaryFork(mk({ origin: 'rewind' })), false, 'rewind 不抢绑定')
+  assert.equal(isOrdinaryFork(mk({ delegationDepth: 1 })), false, '子代理不抢绑定')
+})
+
+t('forkbind: 用继承前缀的边界事件匹配源会话', () => {
+  const events = [
+    { seq: 0, time: 100, type: 'user/message', data: { text: 'hi' } },
+    { seq: 1, time: 200, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    { seq: 2, time: 300, type: 'turn/start', data: { turn: 2 } },
+  ]
+  const mk = (id, inheritedEventCount, evs = events, header = {}) => ({
+    id,
+    header: { id, isSeeded: true, createdAt: 2000, ...header },
+    inheritedEventCount,
+    snapshotEvents: () => evs,
+  })
+  const child = mk('session-child', 2)
+  assert.equal(forkMatchesSource(child, mk('session-source', 0, events, { isSeeded: false })), true)
+  assert.equal(forkMatchesSource(mk('session-child', 2, events.slice(0, 1)), mk('session-source', 0, events)), false, '源前缀不够')
+  const changed = events.map((e, i) => i === 1 ? { ...e, time: 201 } : e)
+  assert.equal(forkMatchesSource(mk('session-child', 2, changed), mk('session-source', 0, events)), false, '边界事件不同')
+  assert.equal(forkMatchesSource(mk('session-child', 0), mk('session-source', 0, events)), false, '空前缀无法确认来源')
+  assert.equal(forkMatchesSource(child, undefined), false, '源不 live 不猜')
+})
 
 t('imessage: 通用会话范围 chatScope（空=全部，子串匹配）', () => {
   assert.equal(chatInScope('any;-;you@msn.com', ''), true)          // 空 scope = 全部

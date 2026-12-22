@@ -13,6 +13,7 @@ import { attachQuestionRelay } from './questions.js'
 import { RelayStore } from './store.js'
 import { RequestRegistry } from './requests.js'
 import { apply } from './index.js'
+import { attachForkBinding } from './forkbind.js'
 
 let passed = 0
 const tests = []
@@ -157,7 +158,7 @@ t('question: 推送→编号→答选项 → 结构化工具结果', async () =>
     arguments: { questions: [{ id: 'q1', question: '继续？', options: [{ label: '是' }, { label: '否' }] }] },
     signal: undefined,
   }
-  const resultPromise = listener(exec, async () => 'tool-default')
+  const resultPromise = listener(exec, () => new Promise(() => {})) // 网页侧挂起，等通道先答
   assert.equal(pushed.length, 1)
   assert.ok(pushed[0].text.includes('需要你的意见'))
   const n = pushed[0].meta.number
@@ -188,8 +189,8 @@ t('question: 超时 → 转回网页（next 执行真实工具）', async () => 
     agent: { session: { id: 's1' } },
     arguments: { questions: [{ id: 'q1', question: '继续？', options: [{ label: '是' }] }] },
     signal: undefined,
-  }, async () => 'tool-default')
-  assert.equal(result, 'tool-default', '超时应放行真实工具（网页 UI）')
+  }, () => new Promise((resolve) => setTimeout(() => resolve('tool-default'), 500)))
+  assert.equal(result, 'tool-default', '通道超时后应等待网页 UI 的回答')
 })
 
 t('question: 非 ask_user_question 工具 → 直接放行', async () => {
@@ -224,9 +225,11 @@ const relayConfig = {
 }
 
 let commandHandler
+let commandDefinition
 const commandsCtx = fakeCtx({
   commands: {
     register: (def) => {
+      commandDefinition = def
       commandHandler = def.handler
       return () => {}
     },
@@ -239,6 +242,11 @@ commandsCtx.sessions = {
   ],
 }
 apply(commandsCtx, relayConfig)
+
+t('/relay 声明 input，带参数的调用不会被 DSH 当成普通消息', () => {
+  assert.equal(commandDefinition.name, 'relay')
+  assert.ok(commandDefinition.input?.hint?.includes('turn-end'), '缺少 input.hint 时 /relay turn-end 无法被 DSH 识别为命令')
+})
 
 t('/relay 列表：无待办', async () => {
   const res = await commandHandler({ rawInput: '' })
@@ -258,6 +266,39 @@ t('/relay sessions：列表含会话', async () => {
   const res = await commandHandler({ rawInput: 'sessions' })
   assert.equal(res.kind, 'success')
   assert.ok(res.text.includes('session-cb200000'), res.text)
+})
+
+t('/relay turn-end：开启全部、查看、关闭', async () => {
+  let res = await commandHandler({ rawInput: 'turn-end all' })
+  assert.equal(res.kind, 'success')
+  assert.ok(res.text.includes('全部会话'), res.text)
+  res = await commandHandler({ rawInput: 'status' })
+  assert.ok(res.text.includes('轮次推送：开启（全部会话）'), res.text)
+  res = await commandHandler({ rawInput: 'turn-end off' })
+  assert.equal(res.kind, 'success')
+  res = await commandHandler({ rawInput: 'turn-end status' })
+  assert.ok(res.text.includes('关闭'), res.text)
+  res = await commandHandler({
+    rawInput: 'turn-end on',
+    agent: { id: 'session-11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+  })
+  assert.equal(res.kind, 'success')
+  assert.ok(res.text.includes('已自动绑定'), res.text)
+  res = await commandHandler({ rawInput: 'status' })
+  assert.ok(res.text.includes('轮次推送：开启（仅绑定会话）'), res.text)
+  assert.ok(res.text.includes('imessage → session-11111111'), res.text)
+})
+
+t('/relay bind / unbind：用会话前缀绑定并解除', async () => {
+  let res = await commandHandler({ rawInput: 'bind cb20' })
+  assert.equal(res.kind, 'success')
+  assert.ok(res.text.includes('session-cb200000'), res.text)
+  res = await commandHandler({ rawInput: 'status' })
+  assert.ok(res.text.includes('imessage → session-cb200000'), res.text)
+  res = await commandHandler({ rawInput: 'unbind' })
+  assert.equal(res.kind, 'success')
+  res = await commandHandler({ rawInput: 'status' })
+  assert.ok(!res.text.includes('绑定会话：'), res.text)
 })
 
 
@@ -330,6 +371,32 @@ t('question: 超时后电脑端回答 → 通道收到完成通知', async () =>
   assert.ok(pushed[1].text.includes('已在电脑端回答'), pushed[1].text)
   assert.ok(pushed[1].text.includes('q1:是'), pushed[1].text)
   assert.equal(requests.size, 0)
+})
+
+t('question: 网页先答 → 立即生效，通道收到完成通知', async () => {
+  const ctx = fakeCtx()
+  const store = new RelayStore(storePath)
+  const requests = new RequestRegistry()
+  const pushed = []
+  const relay = {
+    store, requests,
+    hasActiveChannels: () => true,
+    pushAll: (text, meta) => pushed.push({ text, meta }),
+    sessionLabel: () => '会话X',
+    cfg: { questionTimeoutSecs: 10 },
+  }
+  attachQuestionRelay(ctx, relay)
+  const listener = ctx.__listeners['tools/execute'][0]
+  const webResult = { isError: false, value: { answers: [{ id: 'q1', selected: ['是'] }] }, content: [] }
+  const result = await listener({
+    name: 'ask_user_question',
+    agent: { session: { id: 's1' } },
+    arguments: { questions: [{ id: 'q1', question: '继续？', options: [{ label: '是' }] }] },
+    signal: undefined,
+  }, async () => webResult)
+  assert.equal(result, webResult, '网页先答应立即返回网页结果')
+  assert.equal(requests.size, 0, '通道侧应被结算')
+  assert.ok(pushed.some((p) => p.text.includes('已在电脑端回答')), '通道应收到完成通知')
 })
 
 rmSync(tmp, { recursive: true, force: true })
@@ -660,6 +727,112 @@ t('回执兜底: dispatch 返回空时 pushInbound 也发送确认（不静默�
   assert.ok(typeof ackedForeign === 'string' && ackedForeign.includes('#99'), ackedForeign)
   const acked = await ackHook.dispatch(`#${ackN} 批准`, 'imessage', 'sender')
   assert.ok(typeof acked === 'string' && acked.includes('已批准'), acked)
+})
+
+// ---------- 通道 enabled 缺省：不启动未配置的微信轮询 ----------
+
+const defaultCtx = fakeCtx({})
+defaultCtx.sessions = { list: () => [] }
+const defaultStarted = []
+defaultCtx.jobs = {
+  attachController: () => () => {},
+  // 只记录、不执行 run：即使回归成"缺省启用"，也不会真的发起微信登录网络请求
+  start: (spec) => { defaultStarted.push(spec.label); return `job-${defaultStarted.length}` },
+}
+applyReal(defaultCtx, {
+  enabled: true,
+  statePath: join(tmp, 'state7.json'),
+  inboxEnabled: false,
+  channels: { imessage: { enabled: false } },
+})
+
+t('通道 enabled 缺省视为禁用：不启动微信轮询 job', () => {
+  assert.ok(!defaultStarted.some((l) => l.includes('微信')), `不应启动微信: ${defaultStarted.join(',')}`)
+  assert.equal(defaultStarted.length, 0, `不应启动任何通道: ${defaultStarted.join(',')}`)
+})
+
+t('forkbind: apply 已注册 session/created 自动跟绑监听', () => {
+  assert.equal(typeof defaultCtx.__listeners['session/created']?.[0], 'function')
+})
+
+// ---------- 分叉会话自动跟绑 ----------
+
+const forkCtx = fakeCtx()
+const forkStore = new RelayStore(join(tmpdir(), `dsh-relay-forkbind-${process.pid}-${Date.now()}.json`))
+const forkLogs = []
+const forkSessions = new Map()
+forkCtx.sessions = { list: () => [], get: (id) => forkSessions.get(id) }
+const disposeFork = attachForkBinding(forkCtx, {
+  store: forkStore,
+  log: { info: (...args) => forkLogs.push(args.join(' ')) },
+})
+const forkCreated = forkCtx.__listeners['session/created'][0]
+const forkEvents = [
+  { seq: 0, time: 100, type: 'user/message', data: { text: 'hi' } },
+  { seq: 1, time: 200, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+]
+const mkForkSession = (id, opts = {}) => ({
+  id,
+  header: {
+    id,
+    isSeeded: true,
+    createdAt: Date.now() + 1000,
+    ...(opts.header ?? {}),
+  },
+  inheritedEventCount: opts.cut ?? 2,
+  snapshotEvents: () => opts.events ?? forkEvents,
+})
+
+const forkSourceId = 'session-fork-source'
+const forkSource = mkForkSession(forkSourceId, { cut: 0, header: { isSeeded: false, createdAt: 1 } })
+forkSessions.set(forkSourceId, forkSource)
+forkStore.setBoundSession('imessage', forkSourceId)
+forkStore.setBoundSession('email', 'session-email-other')
+forkStore.setChannelContext('imessage', forkSourceId)
+
+t('forkbind: 绑定会话的普通 fork 自动跟绑，其他通道不动', () => {
+  const child = mkForkSession('session-fork-child')
+  forkCreated(child)
+  forkSessions.set(child.id, child)
+  assert.equal(forkStore.boundSession('imessage'), child.id)
+  assert.equal(forkStore.channelContext('imessage'), child.id)
+  assert.equal(forkStore.boundSession('email'), 'session-email-other', '只移动前缀匹配的通道')
+  assert.ok(forkLogs.some((l) => l.includes('自动跟绑')))
+})
+
+t('forkbind: 无关 fork / subagent / 旧 fork 不改绑定；fork 的 fork 继续跟随', () => {
+  const boundId = forkStore.boundSession('imessage')
+  forkCreated(mkForkSession('session-unrelated-fork', {
+    cut: 1,
+    events: [{ seq: 0, time: 900, type: 'user/message', data: {} }],
+  }))
+  assert.equal(forkStore.boundSession('imessage'), boundId, '无关前缀不匹配')
+
+  forkCreated(mkForkSession('session-subagent-fork', {
+    header: { origin: 'subagent', createdAt: Date.now() + 1000 },
+  }))
+  assert.equal(forkStore.boundSession('imessage'), boundId, 'subagent 不抢绑定')
+
+  forkCreated(mkForkSession('session-old-fork', { header: { createdAt: 1 } }))
+  assert.equal(forkStore.boundSession('imessage'), boundId, '启动前创建的 fork 不重绑')
+
+  const child = forkSessions.get(boundId)
+  const grandchild = mkForkSession('session-grandchild', {
+    cut: child.inheritedEventCount,
+    events: child.snapshotEvents(),
+  })
+  forkCreated(grandchild)
+  assert.equal(forkStore.boundSession('imessage'), grandchild.id, 'fork 的 fork 继续跟随')
+  assert.equal(forkStore.channelContext('imessage'), grandchild.id)
+
+  forkCreated(mkForkSession('session-not-live-source'))
+  assert.equal(forkStore.boundSession('imessage'), grandchild.id, '源不 live 时不猜')
+})
+
+t('forkbind: cleanup', () => {
+  forkStore.flush()
+  disposeFork()
+  rmSync(forkStore.path, { force: true })
 })
 
 // 保活计时器：requests 的超时定时器 unref，需一个引用计时器保持事件循环，超时用例才能结算

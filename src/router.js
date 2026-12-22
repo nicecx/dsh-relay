@@ -173,12 +173,21 @@ export function routeTextLoose(raw) {
   return { kind: 'chat', text }
 }
 
+/** 路由前清洗：去零宽/格式控制符，容忍手机输入法产生的隐形尾巴。 */
+export function normalizeRouteText(raw) {
+  return String(raw ?? '')
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\ufffc]/g, '')
+    .trim()
+}
+
 export function routeText(raw) {
-  const text = raw.trim()
-  const lower = text.toLowerCase()
+  const text = normalizeRouteText(raw)
+  // 命令匹配时容忍句末标点；普通聊天文本仍用原始 text（保留 .. / !! 合并标记）
+  const cmd = text.replace(/[。．.!！]+$/u, '').trim()
+  const lower = cmd.toLowerCase()
 
   // ---- 编号诉求应答（严格层） ----
-  const numMatch = text.match(/^(?:#|№)\s*(\d+)\s*([\s\S]*)$/)
+  const numMatch = cmd.match(/^(?:#|№)\s*(\d+)\s*([\s\S]*)$/)
   if (numMatch) {
     const number = Number(numMatch[1])
     const rest = numMatch[2].trim()
@@ -189,14 +198,14 @@ export function routeText(raw) {
     return { kind: 'answer', number, text: rest }
   }
   // 「批准 #N」倒序
-  const tail = text.match(/^(批准|同意|允许|通过|approve|yes|y|\/yes|ok|拒绝|驳回|不同意|reject|no|n|\/no)\s*[#№]?\s*(\d+)$/i)
+  const tail = cmd.match(/^(批准|同意|允许|通过|approve|yes|y|\/yes|ok|拒绝|驳回|不同意|reject|no|n|\/no)\s*[#№]?\s*(\d+)$/i)
   if (tail) {
     const number = Number(tail[2])
     const word = tail[1]
     const approve = APPROVE_WORDS.has(word.toLowerCase())
     return approve ? { kind: 'approve', number, word } : { kind: 'reject', number, word }
   }
-  const reply = text.match(/^回复\s*[#№]?\s*(\d+)\s+([\s\S]+)$/i)
+  const reply = cmd.match(/^回复\s*[#№]?\s*(\d+)\s+([\s\S]+)$/i)
   if (reply) return { kind: 'reply', number: Number(reply[1]), text: reply[2].trim() }
 
   // ---- 裸批准/拒绝（恰 1 条 pending 时生效） ----
@@ -204,11 +213,11 @@ export function routeText(raw) {
   if (REJECT_WORDS.has(lower)) return { kind: 'reject', number: undefined, word: text }
 
   // ---- 开关（严格层） ----
-  if (text === '开启' || text === '/on') return { kind: 'enable' }
-  if (text === '关闭' || text === '/off') return { kind: 'disable' }
-  if (text === '全部开启' || text === '/enable all') return { kind: 'enableAll' }
-  if (text === '全部关闭' || text === '/disable all') return { kind: 'disableAll' }
-  const channelSwitch = text.match(/^(开启|关闭)\s+(.+)$/)
+  if (cmd === '开启' || cmd === '/on') return { kind: 'enable' }
+  if (cmd === '关闭' || cmd === '/off') return { kind: 'disable' }
+  if (cmd === '全部开启' || cmd === '/enable all') return { kind: 'enableAll' }
+  if (cmd === '全部关闭' || cmd === '/disable all') return { kind: 'disableAll' }
+  const channelSwitch = cmd.match(/^(开启|关闭)\s+(.+)$/)
   if (channelSwitch) {
     const channel = normalizeChannel(channelSwitch[2])
     if (channel !== undefined) {
@@ -219,22 +228,22 @@ export function routeText(raw) {
   }
 
   // ---- 会话配置 ----
-  if (text === '/enable' || text === '/disable' || text === '/bind') return { kind: 'status' }
-  const enableOne = text.match(/^\/enable\s+(\S+)$/)
+  if (cmd === '/enable' || cmd === '/disable' || cmd === '/bind') return { kind: 'status' }
+  const enableOne = cmd.match(/^\/enable\s+(\S+)$/)
   if (enableOne) return { kind: 'enableSession', sessionId: enableOne[1] }
-  const disableOne = text.match(/^\/disable\s+(\S+)$/)
+  const disableOne = cmd.match(/^\/disable\s+(\S+)$/)
   if (disableOne) return { kind: 'disableSession', sessionId: disableOne[1] }
-  const bind = text.match(/^\/bind\s+(\S+)$/)
+  const bind = cmd.match(/^\/bind\s+(\S+)$/)
   if (bind) return { kind: 'bind', sessionId: bind[1] }
-  if (text === '/unbind') return { kind: 'unbind' }
-  if (text === '/sessions') return { kind: 'sessions' }
+  if (cmd === '/unbind') return { kind: 'unbind' }
+  if (cmd === '/sessions') return { kind: 'sessions' }
 
   // ---- 状态 / 帮助 ----
-  if (text === '/status' || text === '状态') return { kind: 'status' }
-  if (text === '/help' || text === '帮助' || text === 'help') return { kind: 'help' }
+  if (cmd === '/status' || cmd === '状态') return { kind: 'status' }
+  if (cmd === '/help' || cmd === '帮助' || cmd === 'help') return { kind: 'help' }
 
   // ---- 宽容语义层 ----
-  const loose = routeTextLoose(text)
+  const loose = routeTextLoose(cmd)
   if (loose.kind !== 'chat') return loose
 
   return { kind: 'chat', text }

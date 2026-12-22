@@ -36,17 +36,22 @@ export function attachQuestionRelay(ctx, relay) {
       )
       relay.pushAll(prompt, { number, kind: 'question', sessionId })
 
-      const answer = await relay.requests.register({
+      const channelOutcome = relay.requests.register({
         number,
         kind: 'question',
         sessionId,
         timeoutMs: relay.cfg.questionTimeoutSecs * 1000,
         signal: exec.signal,
-      })
-      if (answer === undefined || answer === null) {
-        // 超时/中止 → 转网页 UI。待办已随移交从队列移除；若电脑端已回答，
-        // 通知通道该诉求已完成，避免手机上悬挂未答复的诉求。
-        const result = await next()
+      }).then((answer) => ({ source: 'channel', answer }))
+
+      // 双轨：和审批一样，立刻调用 next() 让 DSH 网页 UI 也能显示并回答这个问题，
+      // 同时等通道（iMessage/Email/微信）的答复；谁先到用谁。
+      // 通道超时（undefined）后继续等网页答案（原行为）。
+      const webOutcome = Promise.resolve()
+        .then(() => next())
+        .then((result) => ({ ok: true, result }), (error) => ({ ok: false, error }))
+
+      const notifyWebAnswered = (result) => {
         try {
           const answers = result?.value?.answers
           if (Array.isArray(answers) && answers.length > 0) {
@@ -56,16 +61,33 @@ export function attachQuestionRelay(ctx, relay) {
             relay.pushAll(`#${number} ✅ 已在电脑端回答${summary ? `（${summary}）` : ''}`, { number, kind: 'question', sessionId })
           }
         } catch { /* 通知失败不影响结果 */ }
-        return result
       }
 
-      const text = typeof answer === 'string' ? answer : String(answer.text ?? '')
-      const value = { answers: parseAnswer(args.questions, text) }
-      return {
-        isError: false,
-        value,
-        content: [{ type: 'text', text: JSON.stringify(value) }],
+      const settled = await Promise.race([channelOutcome, webOutcome])
+      if (settled.source === 'channel') {
+        const answer = settled.answer
+        if (answer !== undefined && answer !== null) {
+          const text = typeof answer === 'string' ? answer : String(answer.text ?? '')
+          const value = { answers: parseAnswer(args.questions, text) }
+          return {
+            isError: false,
+            value,
+            content: [{ type: 'text', text: JSON.stringify(value) }],
+          }
+        }
+        // 通道超时/中止 → 网页 UI 兜底（请求已由 next() 立即送到网页）。
+        const web = await webOutcome
+        if (!web.ok) throw web.error
+        notifyWebAnswered(web.result)
+        return web.result
       }
+
+      // 网页先答：立刻返回网页结果，并结算通道侧（手机晚到不会被误报"不存在/过期"）。
+      relay.requests.answer(number, undefined)
+      const web = settled
+      if (!web.ok) throw web.error
+      notifyWebAnswered(web.result)
+      return web.result
     },
     { prepend: true, global: true },
   )

@@ -33,8 +33,26 @@ import { join } from 'node:path'
 const execFileAsync = promisify(execFile)
 const CHAT_DB = join(homedir(), 'Library', 'Messages', 'chat.db')
 
-/** 本插件出站消息的不可见自标记：轮询据此排除自己的推送（防止回灌成命令） */
-export const SELF_MARKER = '\u200bD5HR42'
+/**
+ * 本插件出站消息的不可见自标记：轮询据此排除自己的推送（防止回灌成命令）。
+ * 只使用零宽字符，避免用户在消息里看到 D5HR42 之类的尾巴。
+ */
+export const SELF_MARKER = '\u200b\u200c\u200d\u2060'
+/** 旧版可见自标记：继续识别历史消息/回灌，兼容已有 chat.db 记录。 */
+const LEGACY_SELF_MARKER = 'D5HR42'
+
+/** 判断若干候选文本中是否带自标记（同时检查 text 列与 attributedBody 解码结果）。 */
+export function hasSelfMarker(...parts) {
+  return parts.some((p) => typeof p === 'string' && (p.includes(SELF_MARKER) || p.includes(LEGACY_SELF_MARKER)))
+}
+
+/** 入站文本归一化：去掉零宽/格式控制符和对象替换符，避免污染命令匹配。 */
+export function normalizeInboundText(raw) {
+  return String(raw ?? '')
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\ufffc]/g, '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .trim()
+}
 
 /**
  * AppleScript chat id 规范化（2026-08-25 实测修因）：
@@ -473,10 +491,14 @@ export function createImessageChannel(cfg, deps) {
         // 否则水位（seenRowids 最大）永远卡在最后一条"可处理"消息上，后续全部漏读。
         if (deps.store.checkAndMark('imessage', messageId)) continue
         const body = typeof row.body === 'string' && row.body !== '' ? Buffer.from(row.body, 'hex') : undefined
-        const text = String(row.text ?? '').trim() || extractFromAttributedBody(body)
+        const extracted = extractFromAttributedBody(body)
+        const rawText = String(row.text ?? '').trim() || extracted
+        if (rawText === '') continue
+        // 排除本插件自己的推送：text 列与 attributedBody 都要查（同一条消息的两列
+        // 可能只有一边带自标记；只查 text 会让回灌消息漏过，形成 ack 循环）。
+        if (hasSelfMarker(rawText, extracted)) continue
+        const text = normalizeInboundText(rawText)
         if (text === '') continue
-        // 排除本插件自己的推送（不可见标记）
-        if (text.includes('D5HR42')) continue
         // 排除其他机器人的消息（如 【ops-agent】）
         const prefixes = Array.isArray(cfg.ignorePrefixes) && cfg.ignorePrefixes.length > 0 ? cfg.ignorePrefixes : DEFAULT_IGNORE_PREFIXES
         if (prefixes.some((p) => text.startsWith(p))) continue

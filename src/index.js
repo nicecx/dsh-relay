@@ -30,6 +30,7 @@ import { createImessageChannel } from './channels/imessage.js'
 import { createEmailChannel } from './channels/email.js'
 import { createWechatChannel } from './channels/wechat.js'
 import { attachTurnEndRelay } from './turnpush.js'
+import { attachForkBinding } from './forkbind.js'
 import { createInboxService, scanSessionRegistry, INBOX_GUARDRAIL, AUDIT_FILE } from './inbox.js'
 
 export const name = 'dsh-relay'
@@ -38,6 +39,9 @@ export const name = 'dsh-relay'
 export const testHooks = new WeakMap()
 export const inject = ['agents', 'jobs', 'sessions', 'tools']
 apply.inject = ['agents', 'jobs', 'sessions', 'tools']
+
+/** 兜底回执：可信发送者的消息没有匹配到命令时，明确说明是 dsh-relay 的回执 */
+export const FALLBACK_ACK = '✅ 消息已收到（dsh-relay）。未识别到命令，发「帮助」查看用法。'
 
 const LAST_TEXT_SNIPPET_CHARS = 600
 const LONG_INPUT_ACK_CHARS = 180
@@ -56,10 +60,18 @@ const DEFAULTS = {
   inboxEnabled: true,
   inboxPollSecs: 5,
   inboxMaxBytes: 1024 * 1024,
+  /** 轮次结束推送：默认关闭；turnEndPushAll=true 时所有会话都推，否则仅绑定会话 */
+  turnEndPush: false,
+  turnEndPushAll: false,
   /** 通道内 /sessions 回复策略：pointer=只给数量+指引（默认，防暴露）；full=完整列表；silent=不回复 */
   sessionsInChannel: 'pointer',
   /** 安全开关：允许文本注入 / 外发脱敏 */
   security: { allowInjection: false, redactSecrets: true },  // 裸文本注入默认关闭（共享通道共存安全）
+}
+
+/** 通道行是否显式启用：缺省/未写一律按禁用，避免把未配置的通道默认拉起。 */
+export function channelRowEnabled(cfg, id) {
+  return cfg?.channels?.[id]?.enabled === true
 }
 
 export function apply(ctx, config = {}) {
@@ -78,6 +90,15 @@ export function apply(ctx, config = {}) {
   }
   for (const [sid, on] of Object.entries(cfg.sessionOverrides ?? {})) {
     store.setSessionEnabled(sid, on)
+  }
+  // 轮次结束推送：首次启动取配置默认值，之后由 /relay turn-end 持久修改
+  if (typeof store.state.turnEndPush !== 'boolean') {
+    store.state.turnEndPush = cfg.turnEndPush === true
+    store.saveSoon()
+  }
+  if (typeof store.state.turnEndPushAll !== 'boolean') {
+    store.state.turnEndPushAll = cfg.turnEndPushAll === true
+    store.saveSoon()
   }
 
   const security = { ...(DEFAULTS.security), ...(cfg.security ?? {}) }
@@ -126,7 +147,14 @@ export function apply(ctx, config = {}) {
   const sessionLabel = (session) => `${sessionTitle(session)}（${session.id}）`
 
   const lastAssistantText = (session) => {
-    for (const ev of [...session.events].reverse()) {
+    let events = []
+    try {
+      events = typeof session.snapshotEvents === 'function'
+        ? session.snapshotEvents()
+        : (session.events ?? [])
+    } catch { return '' }
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i]
       if (ev.type !== 'assistant/message') continue
       const text = ev.data.message.content
         .filter((b) => b.type === 'text')
@@ -187,7 +215,7 @@ export function apply(ctx, config = {}) {
       // 回执兜底（2026-08-20）：可信发送者的消息绝不静默——dispatch 返回空时
       // 也给一条轻量确认，让用户知道已收到（纯聊天文本/无操作命令均覆盖）。
       if (reply === undefined || reply === '') {
-        reply = '✅ 已收到'
+        reply = FALLBACK_ACK
       }
       channel.send(reply).catch((err) => log.warn('%s: 回执发送失败:', channelId, err))
     })
@@ -222,9 +250,11 @@ export function apply(ctx, config = {}) {
     createWechatChannel(cfg.channels?.wechat ?? {}, channelDeps.wechat),
   )
 
-  // 启动条件：行配置 enabled && 状态开关 && 配置完备
+  // 启动条件：行配置 enabled && 状态开关 && 配置完备。
+  // 必须显式 enabled: true；缺省（例如 profile 覆盖 config 时没写 wechat）按禁用处理，
+  // 否则微信的 configured() 恒为 true，会被意外拉起扫码登录轮询。
   const channelActive = (ch) => {
-    const rowEnabled = cfg.channels?.[ch.id]?.enabled !== false
+    const rowEnabled = channelRowEnabled(cfg, ch.id)
     return rowEnabled && store.channelEnabled(ch.id, true) && ch.configured()
   }
 
@@ -375,6 +405,11 @@ export function apply(ctx, config = {}) {
     for (const ch of channels) {
       lines.push(`${channelActive(ch) ? '🟢' : '⚪'} ${ch.status()}`)
     }
+    lines.push(`轮次推送：${store.state.turnEndPush
+      ? (store.state.turnEndPushAll ? '开启（全部会话）' : '开启（仅绑定会话）')
+      : '关闭'}`)
+    const bound = Object.entries(store.state.boundSessions ?? {}).filter(([, sid]) => sid)
+    if (bound.length > 0) lines.push(`绑定会话：${bound.map(([ch, sid]) => `${ch} → ${sid}`).join(' ')}`)
     lines.push(`最近活跃：${lastActiveSessionId || '（无）'}`)
     lines.push(`待办诉求：${pendingListText()}`)
     return lines.join('\n')
@@ -625,10 +660,16 @@ export function apply(ctx, config = {}) {
     pushAll,
     sessionLabel,
     lastAssistantText,
+    turnEndPushEnabled: () => store.state.turnEndPush === true,
+    turnEndPushAll: () => store.state.turnEndPushAll === true,
     trackActive: (session) => { lastActiveSessionId = String(session.id) },
     redact: (s) => (security.redactSecrets ? redactSecrets(s) : s),
     snippetMaxChars: 120,
   }))
+
+  // ---- 分叉会话自动跟绑（普通 fork 无 parentSession，用继承前缀匹配 live 绑定源） ----
+
+  disposers.push(attachForkBinding(ctx, { store, log }))
 
   // ---- 通道启动（每个通道一个 jobs 任务，便于在 UI 中查看） ----
 
@@ -655,6 +696,8 @@ export function apply(ctx, config = {}) {
   }
 
   const jobs = ctx.jobs
+  /** 本实例启动的轮询 job；卸载时必须停止，否则每次热重载都会泄漏容量。 */
+  const relayJobIds = new Set()
 
   /** 每个通道的运行句柄（watchdog 恢复时替换） */
   const channelRunners = new Map()
@@ -688,6 +731,7 @@ export function apply(ctx, config = {}) {
         }
       },
     })
+    relayJobIds.add(jobId)
     jobIdRef.value = jobId
     channelDeps[channel.id].jobId = jobIdRef // poll 里 beat(deps.jobId?.value ?? 兜底)
     channelRunners.set(channel.id, { controller, channel, jobId })
@@ -942,6 +986,7 @@ export function apply(ctx, config = {}) {
           }
         },
       })
+      relayJobIds.add(inboxJobId)
       inboxJobIdRef.value = inboxJobId
     } catch (err) {
       log.warn('inbox: 轮询 job 启动失败（忽略）:', err)
@@ -955,14 +1000,73 @@ export function apply(ctx, config = {}) {
     try {
       const dispose = commands.register({
         name: 'relay',
-        description: 'dsh-relay 远程诉求中转：罗列待回复诉求与状态（/relay、/relay status、/relay sessions）',
-        handler: async ({ rawInput }) => {
+        description: 'dsh-relay 远程诉求中转：状态、会话、轮次推送开关与绑定（/relay、/relay turn-end、/relay bind）',
+        input: { hint: 'status | sessions | turn-end [on|off|all|status] | bind [imessage|email|wechat] <会话> | unbind [channel]' },
+        handler: async ({ rawInput, agent }) => {
           const arg = String(rawInput ?? '').trim()
           if (arg === '' || arg === 'list' || arg === '列表') return { kind: 'success', text: `待回复诉求：${pendingListText()}` }
           if (arg === 'status' || arg === '状态') return { kind: 'success', text: statusText() }
           if (arg === 'sessions') return { kind: 'success', text: await sessionsText() }
           if (arg === 'help') return { kind: 'success', text: HELP }
-          return { kind: 'error', text: '用法：/relay | /relay status | /relay sessions' }
+          const [headRaw, ...rest] = arg.split(/\s+/)
+          const head = headRaw.toLowerCase()
+          if (head === 'turn-end' || head === 'turnend' || head === '轮次推送') {
+            const mode = (rest[0] ?? 'status').toLowerCase()
+            if (mode === 'on' || mode === '开启') {
+              const sid = String(agent?.id ?? '')
+              if (sid) {
+                // 在会话里开启 on 时直接绑定当前会话，省掉额外的 /relay bind。
+                for (const ch of channels) {
+                  store.setBoundSession(ch.id, sid)
+                  store.setChannelContext(ch.id, sid)
+                }
+              }
+              store.state.turnEndPush = true
+              store.state.turnEndPushAll = false
+              store.saveSoon()
+              return { kind: 'success', text: sid
+                ? `✅ 轮次结束推送已开启：仅当前会话 ${sid}（已自动绑定）。用 /relay turn-end all 改为全部会话。`
+                : '✅ 轮次结束推送已开启：仅绑定会话。用 /relay turn-end all 改为全部会话。' }
+            }
+            if (mode === 'all' || mode === '全部') {
+              store.state.turnEndPush = true
+              store.state.turnEndPushAll = true
+              store.saveSoon()
+              return { kind: 'success', text: '✅ 轮次结束推送已开启：全部会话，无需绑定。' }
+            }
+            if (mode === 'off' || mode === '关闭') {
+              store.state.turnEndPush = false
+              store.saveSoon()
+              return { kind: 'success', text: '⏸ 轮次结束推送已关闭。' }
+            }
+            if (mode === 'status' || mode === '状态') {
+              return { kind: 'success', text: `轮次推送：${store.state.turnEndPush
+                ? (store.state.turnEndPushAll ? '开启（全部会话）' : '开启（仅绑定会话）')
+                : '关闭'}` }
+            }
+            return { kind: 'error', text: '用法：/relay turn-end on|off|all|status' }
+          }
+          if (head === 'bind' || head === '绑定') {
+            let channel = 'imessage'
+            let refParts = rest
+            if (['imessage', 'email', 'wechat'].includes((rest[0] ?? '').toLowerCase())) {
+              channel = rest[0].toLowerCase()
+              refParts = rest.slice(1)
+            }
+            if (refParts.length === 0) return { kind: 'error', text: '用法：/relay bind [imessage|email|wechat] <会话id或前缀>' }
+            const sid = resolveSessionRef(refParts.join(' '))
+            if (sid === undefined) return { kind: 'error', text: '找不到匹配的会话。先用 /relay sessions 查看，或使用完整会话 id。' }
+            store.setBoundSession(channel, sid)
+            store.setChannelContext(channel, sid)
+            return { kind: 'success', text: `✅ 已把 ${channel} 绑定到 ${sid}。` }
+          }
+          if (head === 'unbind' || head === '解绑') {
+            const channel = rest[0]?.toLowerCase()
+            const targets = channel !== undefined ? [channel] : ['imessage', 'email', 'wechat']
+            for (const ch of targets) store.setBoundSession(ch, '')
+            return { kind: 'success', text: `✅ 已解绑：${targets.join(' / ')}` }
+          }
+          return { kind: 'error', text: '用法：/relay | /relay status | /relay sessions | /relay turn-end on|off|all|status | /relay bind [channel] <会话> | /relay unbind [channel]' }
         },
       })
       disposers.push(dispose)
@@ -973,6 +1077,9 @@ export function apply(ctx, config = {}) {
 
   // 清理：停通道、关合并器、清理 pending、落盘
   ctx.effect(() => () => {
+    for (const jobId of relayJobIds) {
+      try { jobs.kill(jobId, undefined, 'dsh-relay unloaded') } catch (err) { log.warn('dsh-relay: 停止轮询 job 失败（忽略）:', err) }
+    }
     for (const d of disposers) d()
     merger.dispose()
     requests.dispose()

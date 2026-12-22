@@ -29,8 +29,10 @@
         emailPollSecs: 20
         # 状态文件路径（默认 $DSH_HOME/dsh-relay/state.json，仓库外）
         statePath: ''
-        # 轮次结束推送（默认关闭；true 时每轮结束推送到通道，含 120 字片段）
+        # 轮次结束推送（默认关闭；true 时按 turnEndPushAll 决定所有会话或绑定会话，含 120 字片段）
         turnEndPush: false
+        # true 时所有已启用会话都推，无需绑定（也可在空闲会话中用 /relay turn-end all 切换）
+        turnEndPushAll: false
         # 安全：allowInjection=false（默认）时裸文本不注入（共享通道共存安全，避免截胡发给其他 bot 的消息）；
         # 如需通道内裸文本转向 agent，改为 true
         # redactSecrets 对外发片段做密钥/令牌/凭据脱敏

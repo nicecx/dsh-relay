@@ -42,6 +42,23 @@ node ~/.dsh/plugins/dsh-relay/cli.js --json   # JSON 输出（脚本友好）
 数据来自 `~/.dsh/dsh-relay/pending.json`（插件实时落盘），只读、不连接运行时。
 网页内等价命令：`/relay`、`/relay status`、`/relay sessions`。
 
+## 轮次结束通知
+
+在 DSH 的空闲会话输入框里使用：
+
+```text
+/relay turn-end all      # 所有已启用会话的 turn/end 都推送，无需绑定
+/relay turn-end on       # 只推当前会话（自动绑定当前会话）
+/relay turn-end off      # 关闭轮次结束推送
+/relay turn-end status   # 查看当前模式
+/relay bind [imessage|email|wechat] <会话id或前缀>
+/relay unbind [imessage|email|wechat]
+```
+
+开关写入插件的 `state.json`，重启后保留。首次启动的默认值也可在 profile 配置中设 `turnEndPush` / `turnEndPushAll`。iMessage 通道内仍可用 `/bind <前缀>` / `/bind last` 绑定单个会话。
+
+`/relay bind` 仍用于显式改绑其他会话，以及在 `security.allowInjection=true` 时指定通道内裸文本/续接消息的注入目标；只使用轮次推送时不再需要手动 bind。
+
 ## 安装
 
 **方式 A：从 git 安装（推荐，可获取更新）**
@@ -78,6 +95,8 @@ dsh plugin --profile web add link:$HOME/.dsh/plugins/dsh-relay
     enabled: true            # 初始总开关（之后用通道命令切换，状态落盘）
     approvalTimeoutSecs: 600 # 审批等待通道答复，超时转回网页 UI
     questionTimeoutSecs: 1800
+    turnEndPush: false       # 首次启动默认关闭；之后可用 /relay turn-end 切换
+    turnEndPushAll: false    # true：所有已启用会话都推送；false：仅绑定会话
     channels:
       imessage:
         enabled: true
