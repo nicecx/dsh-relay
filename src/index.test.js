@@ -10,7 +10,8 @@ import { RelayStore } from './store.js'
 import { splitReply } from './chunk.js'
 import { chatControl } from './merge.js'
 import { redactSecrets, parseEmailAuth, emailAuthVerdict } from './secure.js'
-import { extractFromAttributedBody, buildMarkReadSql, buildFindChatSql } from './channels/imessage.js'
+import { extractFromAttributedBody, buildMarkReadSql, buildFindChatSql, SELF_MARKER, hasSelfMarker, normalizeInboundText } from './channels/imessage.js'
+import { normalizeRouteText } from './router.js'
 import { channelRowEnabled } from './index.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -429,6 +430,25 @@ t('通道 enabled 缺省视为禁用（微信默认禁用，不再被拉起轮�
   assert.equal(channelRowEnabled({ channels: { wechat: {} } }, 'wechat'), false)
   assert.equal(channelRowEnabled({ channels: { wechat: { enabled: false } } }, 'wechat'), false)
   assert.equal(channelRowEnabled({ channels: { wechat: { enabled: true } } }, 'wechat'), true)
+})
+
+t('imessage: 自标记不可见，兼容旧 D5HR42，text/attributedBody 任一命中即排除', () => {
+  assert.ok(SELF_MARKER.length > 0 && !/[\u0020-\u007e]/.test(SELF_MARKER), '新标记不应含可见 ASCII 字符')
+  assert.equal(hasSelfMarker('hello' + SELF_MARKER), true)
+  assert.equal(hasSelfMarker('历史消息D5HR42'), true)
+  assert.equal(hasSelfMarker('普通消息'), false)
+  assert.equal(hasSelfMarker('text列无标记', 'decoded' + SELF_MARKER), true, 'text 与 attributedBody 任一命中即可')
+  assert.equal(normalizeInboundText('#2 批准\u200b\ufffc'), '#2 批准')
+})
+
+t('router: 容忍零宽字符和句末标点（手机回复 #2 批准。）', () => {
+  assert.equal(routeText('#2 批准\u200b').kind, 'approve')
+  assert.equal(routeText('#2 批准。').kind, 'approve')
+  assert.equal(routeText('批准。').kind, 'approve')
+  assert.equal(routeText('#2 批准\ufffc').kind, 'approve')
+  assert.equal(routeText('#2 1,3').kind, 'answer')
+  assert.equal(normalizeRouteText(' #2 批准\u200b '), '#2 批准')
+  assert.equal(routeText('随便说点什么!!').text, '随便说点什么!!', '聊天文本保留 !! 合并标记')
 })
 
 t('imessage: 通用会话范围 chatScope（空=全部，子串匹配）', () => {
