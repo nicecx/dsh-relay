@@ -987,7 +987,7 @@ export function apply(ctx, config = {}) {
         name: 'relay',
         description: 'dsh-relay 远程诉求中转：状态、会话、轮次推送开关与绑定（/relay、/relay turn-end、/relay bind）',
         input: { hint: 'status | sessions | turn-end [on|off|all|status] | bind [imessage|email|wechat] <会话> | unbind [channel]' },
-        handler: async ({ rawInput }) => {
+        handler: async ({ rawInput, agent }) => {
           const arg = String(rawInput ?? '').trim()
           if (arg === '' || arg === 'list' || arg === '列表') return { kind: 'success', text: `待回复诉求：${pendingListText()}` }
           if (arg === 'status' || arg === '状态') return { kind: 'success', text: statusText() }
@@ -998,10 +998,20 @@ export function apply(ctx, config = {}) {
           if (head === 'turn-end' || head === 'turnend' || head === '轮次推送') {
             const mode = (rest[0] ?? 'status').toLowerCase()
             if (mode === 'on' || mode === '开启') {
+              const sid = String(agent?.id ?? '')
+              if (sid) {
+                // 在会话里开启 on 时直接绑定当前会话，省掉额外的 /relay bind。
+                for (const ch of channels) {
+                  store.setBoundSession(ch.id, sid)
+                  store.setChannelContext(ch.id, sid)
+                }
+              }
               store.state.turnEndPush = true
               store.state.turnEndPushAll = false
               store.saveSoon()
-              return { kind: 'success', text: '✅ 轮次结束推送已开启：仅绑定会话。用 /relay turn-end all 改为全部会话。' }
+              return { kind: 'success', text: sid
+                ? `✅ 轮次结束推送已开启：仅当前会话 ${sid}（已自动绑定）。用 /relay turn-end all 改为全部会话。`
+                : '✅ 轮次结束推送已开启：仅绑定会话。用 /relay turn-end all 改为全部会话。' }
             }
             if (mode === 'all' || mode === '全部') {
               store.state.turnEndPush = true

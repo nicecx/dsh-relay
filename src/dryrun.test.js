@@ -277,10 +277,15 @@ t('/relay turn-end：开启全部、查看、关闭', async () => {
   assert.equal(res.kind, 'success')
   res = await commandHandler({ rawInput: 'turn-end status' })
   assert.ok(res.text.includes('关闭'), res.text)
-  res = await commandHandler({ rawInput: 'turn-end on' })
+  res = await commandHandler({
+    rawInput: 'turn-end on',
+    agent: { id: 'session-11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+  })
   assert.equal(res.kind, 'success')
+  assert.ok(res.text.includes('已自动绑定'), res.text)
   res = await commandHandler({ rawInput: 'status' })
   assert.ok(res.text.includes('轮次推送：开启（仅绑定会话）'), res.text)
+  assert.ok(res.text.includes('imessage → session-11111111'), res.text)
 })
 
 t('/relay bind / unbind：用会话前缀绑定并解除', async () => {

@@ -48,7 +48,7 @@ node ~/.dsh/plugins/dsh-relay/cli.js --json   # JSON 输出（脚本友好）
 
 ```text
 /relay turn-end all      # 所有已启用会话的 turn/end 都推送，无需绑定
-/relay turn-end on       # 只推已绑定会话
+/relay turn-end on       # 只推当前会话（自动绑定当前会话）
 /relay turn-end off      # 关闭轮次结束推送
 /relay turn-end status   # 查看当前模式
 /relay bind [imessage|email|wechat] <会话id或前缀>
@@ -56,6 +56,8 @@ node ~/.dsh/plugins/dsh-relay/cli.js --json   # JSON 输出（脚本友好）
 ```
 
 开关写入插件的 `state.json`，重启后保留。首次启动的默认值也可在 profile 配置中设 `turnEndPush` / `turnEndPushAll`。iMessage 通道内仍可用 `/bind <前缀>` / `/bind last` 绑定单个会话。
+
+`/relay bind` 仍用于显式改绑其他会话，以及在 `security.allowInjection=true` 时指定通道内裸文本/续接消息的注入目标；只使用轮次推送时不再需要手动 bind。
 
 ## 安装
 
